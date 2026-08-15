@@ -1,0 +1,6 @@
+{
+  "name": "CineMatch — AI Film Intelligence",
+  "description": "AI-powered film development intelligence platform for modern studios, evaluating concepts against market signals, comparable releases, and casting intelligence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
