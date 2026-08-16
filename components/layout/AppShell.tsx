@@ -28,6 +28,7 @@ import {
   Compass
 } from 'lucide-react';
 import { User } from 'firebase/auth';
+import { AuthUser } from '@/services/firebase';
 
 export type NavView = 
   | 'landing'
@@ -47,7 +48,7 @@ export type NavView =
 interface AppShellProps {
   currentView: NavView;
   onNavigate: (view: NavView) => void;
-  currentUser: User | null;
+  currentUser: User | AuthUser | null;
   onOpenAuth: () => void;
   onSignOut: () => void;
   searchQuery: string;

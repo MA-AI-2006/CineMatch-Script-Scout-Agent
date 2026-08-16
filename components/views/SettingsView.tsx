@@ -10,9 +10,10 @@ import {
   Check
 } from 'lucide-react';
 import { User } from 'firebase/auth';
+import { AuthUser } from '@/services/firebase';
 
 interface SettingsViewProps {
-  currentUser: User | null;
+  currentUser: User | AuthUser | null;
   onOpenAuth: () => void;
   onSignOut: () => void;
   onResetDemoData: () => void;

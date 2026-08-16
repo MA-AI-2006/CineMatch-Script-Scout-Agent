@@ -9,13 +9,13 @@ import {
   AlertCircle,
   Clapperboard
 } from 'lucide-react';
-import { loginWithGoogle, loginWithEmail, registerWithEmail, loginGuest } from '@/services/firebase';
+import { loginWithGoogle, loginWithEmail, registerWithEmail, loginGuest, AuthUser } from '@/services/firebase';
 import { User } from 'firebase/auth';
 
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onUserAuthenticated: (user: User | null) => void;
+  onUserAuthenticated: (user: User | AuthUser | null) => void;
 }
 
 export default function AuthModal({ isOpen, onClose, onUserAuthenticated }: AuthModalProps) {
@@ -53,7 +53,7 @@ export default function AuthModal({ isOpen, onClose, onUserAuthenticated }: Auth
     setLoading(true);
     setError(null);
     try {
-      let user: User | null;
+      let user: User | AuthUser | null;
       if (isRegister) {
         user = await registerWithEmail(email, password);
       } else {

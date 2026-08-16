@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import AppShell, { NavView } from '@/components/layout/AppShell';
 import LandingView from '@/components/views/LandingView';
 import DashboardView from '@/components/views/DashboardView';
@@ -17,6 +17,7 @@ import MCPConnectorsView from '@/components/views/MCPConnectorsView';
 import ComplianceView from '@/components/views/ComplianceView';
 import SettingsView from '@/components/views/SettingsView';
 import AuthModal from '@/components/auth/AuthModal';
+import LoginView from '@/components/auth/LoginView';
 
 import { FilmProject, CineMatchReport } from '@/types/cinematch';
 import { SAMPLE_PROJECTS, SAMPLE_REPORTS, SAMPLE_REPORTS_LIST } from '@/services/sampleData';
@@ -28,46 +29,55 @@ import {
   saveProjectToFirestore, 
   getProjectsFromFirestore, 
   saveReportToFirestore, 
-  getReportsFromFirestore 
+  getReportsFromFirestore,
+  AuthUser 
 } from '@/services/firebase';
 import { User } from 'firebase/auth';
 
+const emptySubscribe = () => () => {};
+function useIsMounted() {
+  return useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+}
+
 export default function Home() {
+  const isMounted = useIsMounted();
   const [currentView, setCurrentView] = useState<NavView>('dashboard');
-  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUser, setCurrentUser] = useState<User | AuthUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   // Slates and Reports State
-  const [projects, setProjects] = useState<FilmProject[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cinematch_projects');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return SAMPLE_PROJECTS;
-  });
-
-  const [reports, setReports] = useState<CineMatchReport[]>(() => {
-    if (typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem('cinematch_reports');
-        if (saved) return JSON.parse(saved);
-      } catch (e) {}
-    }
-    return SAMPLE_REPORTS_LIST;
-  });
+  const [projects, setProjects] = useState<FilmProject[]>(SAMPLE_PROJECTS);
+  const [reports, setReports] = useState<CineMatchReport[]>(SAMPLE_REPORTS_LIST);
   
   // Active Project being analyzed or inspected
   const [activeProject, setActiveProject] = useState<FilmProject | null>(null);
   const [activeReport, setActiveReport] = useState<CineMatchReport | null>(SAMPLE_REPORTS_LIST[0] || null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
 
-  // Initialize Firebase Auth listener and load persisted data
+  // Initialize Client & Auth listener on mount
   useEffect(() => {
     const unsubscribe = onAuthChange(async (user) => {
       setCurrentUser(user);
+
+      // Load cached slate
+      try {
+        const savedProjects = localStorage.getItem('cinematch_projects');
+        if (savedProjects) {
+          setProjects(JSON.parse(savedProjects));
+        }
+        const savedReports = localStorage.getItem('cinematch_reports');
+        if (savedReports) {
+          setReports(JSON.parse(savedReports));
+        }
+      } catch (e) {
+        console.warn('Error reading local cache:', e);
+      }
+
       if (user) {
         try {
           const cloudProjects = await getProjectsFromFirestore(user.uid);
@@ -208,6 +218,17 @@ export default function Home() {
         (p.logline && p.logline.toLowerCase().includes(searchQuery.toLowerCase()))
       )
     : projects;
+
+  // Render Login & Registration View first before interface if not mounted or not authenticated
+  if (!isMounted || !currentUser) {
+    return (
+      <LoginView 
+        onUserAuthenticated={(user) => {
+          setCurrentUser(user);
+        }}
+      />
+    );
+  }
 
   return (
     <AppShell
