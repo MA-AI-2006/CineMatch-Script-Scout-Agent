@@ -1,19 +1,8 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Projects collection
-    match /projects/{projectId} {
-      allow read, write: if true;
-    }
-
-    // Reports collection
-    match /reports/{reportId} {
-      allow read, write: if true;
-    }
-
-    // Default fallback
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if request.auth != null;
     }
   }
 }

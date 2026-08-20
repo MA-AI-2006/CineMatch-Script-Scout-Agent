@@ -292,17 +292,20 @@ function sanitizeForFirestore<T>(data: T): any {
   return sanitized;
 }
 
-export async function saveProject(project: FilmProject): Promise<void> {
+export async function saveProject(userId: string, project: FilmProject): Promise<void> {
+  // Stamp the userId onto every document so Firestore security rules can enforce ownership.
+  const stamped: FilmProject = { ...project, userId };
+
   // Always save to LocalStorage for instant access
   if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(LOCAL_PROJECTS_KEY);
       const list: FilmProject[] = stored ? JSON.parse(stored) : [];
-      const index = list.findIndex(p => p.id === project.id);
+      const index = list.findIndex(p => p.id === stamped.id);
       if (index >= 0) {
-        list[index] = project;
+        list[index] = stamped;
       } else {
-        list.unshift(project);
+        list.unshift(stamped);
       }
       localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(list));
     } catch (e) {
@@ -310,27 +313,29 @@ export async function saveProject(project: FilmProject): Promise<void> {
     }
   }
 
-  // Persist to Firestore if available
+  // Persist to Firestore — document must carry userId for security rules.
   try {
     const firestore = getFirebaseDb();
-    const ref = doc(firestore, 'projects', project.id);
-    const sanitizedData = sanitizeForFirestore(project);
+    const ref = doc(firestore, 'projects', stamped.id);
+    const sanitizedData = sanitizeForFirestore(stamped);
     await setDoc(ref, sanitizedData, { merge: true });
   } catch (error) {
     console.warn('Firestore project save skipped (local persisted):', error);
   }
 }
 
-export async function saveReport(report: CineMatchReport): Promise<void> {
+export async function saveReport(userId: string, report: CineMatchReport): Promise<void> {
+  const stamped = { ...report, userId };
+
   if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(LOCAL_REPORTS_KEY);
       const list: CineMatchReport[] = stored ? JSON.parse(stored) : [];
-      const index = list.findIndex(r => r.id === report.id);
+      const index = list.findIndex(r => r.id === stamped.id);
       if (index >= 0) {
-        list[index] = report;
+        list[index] = stamped;
       } else {
-        list.unshift(report);
+        list.unshift(stamped);
       }
       localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(list));
     } catch (e) {
@@ -340,21 +345,23 @@ export async function saveReport(report: CineMatchReport): Promise<void> {
 
   try {
     const firestore = getFirebaseDb();
-    const ref = doc(firestore, 'reports', report.id);
-    const sanitizedData = sanitizeForFirestore(report);
+    const ref = doc(firestore, 'reports', stamped.id);
+    const sanitizedData = sanitizeForFirestore(stamped);
     await setDoc(ref, sanitizedData, { merge: true });
   } catch (error) {
     console.warn('Firestore report save skipped (local persisted):', error);
   }
 }
 
-export async function getLocalOrRemoteProjects(): Promise<FilmProject[]> {
+export async function getProjectsByUser(userId: string): Promise<FilmProject[]> {
   let localList: FilmProject[] = [];
   if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(LOCAL_PROJECTS_KEY);
       if (stored) {
-        localList = JSON.parse(stored);
+        const all: FilmProject[] = JSON.parse(stored);
+        // Return only documents belonging to this user from the local cache.
+        localList = all.filter(p => !p.userId || p.userId === userId);
       }
     } catch (e) {
       console.warn('Local read error:', e);
@@ -363,32 +370,35 @@ export async function getLocalOrRemoteProjects(): Promise<FilmProject[]> {
 
   try {
     const firestore = getFirebaseDb();
-    const q = query(collection(firestore, 'projects'), orderBy('updatedAt', 'desc'));
+    const q = query(
+      collection(firestore, 'projects'),
+      where('userId', '==', userId),
+      orderBy('updatedAt', 'desc')
+    );
     const snapshot = await getDocs(q);
     if (!snapshot.empty) {
       const remoteList: FilmProject[] = [];
-      snapshot.forEach(doc => {
-        remoteList.push(doc.data() as FilmProject);
-      });
-      // Merge unique
+      snapshot.forEach(d => remoteList.push(d.data() as FilmProject));
+      // Merge: remote wins on conflict (remote is authoritative).
       const mergedMap = new Map<string, FilmProject>();
       localList.forEach(p => mergedMap.set(p.id, p));
       remoteList.forEach(p => mergedMap.set(p.id, p));
       return Array.from(mergedMap.values());
     }
   } catch (error) {
-    // Firestore rules or offline, return local
+    // Firestore offline or rules error — return local cache.
   }
 
   return localList;
 }
 
-export async function getLocalOrRemoteReports(): Promise<CineMatchReport[]> {
+export async function getReportsByUser(userId: string): Promise<CineMatchReport[]> {
   if (typeof window !== 'undefined') {
     try {
       const stored = localStorage.getItem(LOCAL_REPORTS_KEY);
       if (stored) {
-        return JSON.parse(stored);
+        const all: CineMatchReport[] = JSON.parse(stored);
+        return all.filter((r: any) => !r.userId || r.userId === userId);
       }
     } catch (e) {
       console.warn('Local read reports error:', e);
@@ -397,11 +407,11 @@ export async function getLocalOrRemoteReports(): Promise<CineMatchReport[]> {
   return [];
 }
 
-// Convenient Aliases
+// Convenient Aliases — keep the old signatures working so callers don't break.
 export const onAuthChange = subscribeToAuth;
 export const signOutUser = logoutUser;
-export const saveProjectToFirestore = async (userId: string, project: FilmProject) => saveProject(project);
-export const saveReportToFirestore = async (userId: string, report: CineMatchReport) => saveReport(report);
-export const getProjectsFromFirestore = async (userId: string) => getLocalOrRemoteProjects();
-export const getReportsFromFirestore = async (userId: string) => getLocalOrRemoteReports();
+export const saveProjectToFirestore = (userId: string, project: FilmProject) => saveProject(userId, project);
+export const saveReportToFirestore = (userId: string, report: CineMatchReport) => saveReport(userId, report);
+export const getProjectsFromFirestore = (userId: string) => getProjectsByUser(userId);
+export const getReportsFromFirestore = (userId: string) => getReportsByUser(userId);
 

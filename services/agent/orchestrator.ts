@@ -14,9 +14,12 @@ import {
 import {
   toolSearchMarketIntelligence,
   toolLookupBoxOfficeComps,
-  toolAnalyzePerformerArchetype
+  toolAnalyzePerformerArchetype,
+  toolCallIBMWatsonx,
+  IBMRiskAnalysis
 } from '@/services/agent/tools';
 import { VERIFIED_CINEMA_SOURCES_LIBRARY, LIVE_MARKET_SIGNALS } from '@/services/research';
+import { callMCPTool } from '@/services/mcp';
 
 export type AgentStepCallback = (step: AgentActivityStep) => void;
 
@@ -193,38 +196,96 @@ Budget Range: "${project.budgetRange || '$5M - $15M'}"`;
   );
 
   // ----------------------------------------------------
-  // STEP 4 & STEP 5: TOOL USE & LIVE RESEARCH (Research Agent)
+  // STEP 4a: MCP TOOL INVOCATION — CineMatch MCP Server
+  // Gemini agent dispatches MCP tools and reads results back
+  // into the reasoning context before scoring.
   // ----------------------------------------------------
   recordStep(
     4,
     'Research Agent',
     'tool_invocation',
-    'Connecting to Tool Architecture & Partner MCP Protocol',
-    'Negotiated MCP JSON-RPC protocol session; prepared Parallel AI search router and structured box office registry endpoints.',
-    'MCP Router + Parallel AI Tool Client'
+    'Invoking CineMatch MCP Tools: search_film_market + get_market_evidence',
+    `Dispatching MCP tool calls via callMCPTool(): search_film_market for "${project.genre}" market signals, get_market_evidence for cross-signal evidence aggregation.`,
+    'CineMatch MCP Server (Parallel AI)'
   );
 
-  // Execute Tool 1: Live Market Search
-  const marketResearch = await toolSearchMarketIntelligence(
-    `${project.title} ${project.genre} ${project.subgenre} audience appetite box office`,
-    'Market'
+  // Invoke MCP tools — Gemini reads results into its reasoning context at Step 11.
+  const [mcpMarketResult, mcpEvidenceResult, mcpSourceResult] = await Promise.all([
+    callMCPTool('search_film_market', {
+      query: `${project.title} ${project.genre} ${project.subgenre} market acquisition audience`,
+      category: 'Market',
+      maxResults: '4'
+    }),
+    callMCPTool('get_market_evidence', {
+      title: project.title,
+      genre: project.genre || 'Thriller',
+      subgenre: project.subgenre || '',
+      budgetRange: project.budgetRange || '$5M - $15M'
+    }),
+    callMCPTool('extract_film_source', {
+      filmTitle: project.title,
+      claimType: 'budget-return'
+    })
+  ]);
+
+  const mcpMarketText = mcpMarketResult.content[0]?.text ?? '';
+  const mcpEvidenceText = mcpEvidenceResult.content[0]?.text ?? '';
+  const mcpSourceText = mcpSourceResult.content[0]?.text ?? '';
+  const mcpLiveSignals = [mcpMarketText, mcpEvidenceText, mcpSourceText].filter(Boolean);
+
+  recordStep(
+    4,
+    'Research Agent',
+    'tool_invocation',
+    `MCP Tools Returned: ${mcpMarketResult.success ? '✓ search_film_market' : '✗ search_film_market'} · ${mcpEvidenceResult.success ? '✓ get_market_evidence' : '✗ get_market_evidence'} · ${mcpSourceResult.success ? '✓ extract_film_source' : '✗ extract_film_source'}`,
+    `MCP research completed in ${mcpMarketResult.durationMs + mcpEvidenceResult.durationMs}ms. Evidence loaded into Gemini reasoning context for scoring synthesis.`,
+    'CineMatch MCP Server',
+    mcpLiveSignals.length
   );
-  if (marketResearch.sourceCitations) {
-    allCitations.push(...marketResearch.sourceCitations);
-  }
 
-  // Execute Tool 2: Box Office Comps
-  const compsResult = await toolLookupBoxOfficeComps(project.genre || 'Thriller', project.budgetRange || '$5M - $15M');
-  if (compsResult.sourceCitations) {
-    allCitations.push(...compsResult.sourceCitations);
-  }
+  // ----------------------------------------------------
+  // STEP 4b: PARALLEL TOOL EXECUTION — Market, Comps, Casting, Risk
+  // ----------------------------------------------------
+  // Execute remaining tools concurrently for performance.
+  const [marketResearch, compsResult, castingResult, ibmRiskResult] = await Promise.all([
+    toolSearchMarketIntelligence(
+      `${project.title} ${project.genre} ${project.subgenre} audience appetite box office`,
+      'Market'
+    ),
+    toolLookupBoxOfficeComps(project.genre || 'Thriller', project.budgetRange || '$5M - $15M'),
+    toolAnalyzePerformerArchetype(
+      conceptAnalysis.mainCharacters[0]?.archetype || 'Protagonist Specialist',
+      project.genre || 'Thriller'
+    ),
+    toolCallIBMWatsonx(
+      project.title,
+      project.genre || 'Thriller',
+      project.subgenre || 'Elevated',
+      project.budgetRange || '$5M - $15M',
+      project.pitch || project.logline || '',
+      conceptAnalysis.themes
+    )
+  ]);
 
-  // Execute Tool 3: Performer Alignment
-  const castingResult = await toolAnalyzePerformerArchetype(
-    conceptAnalysis.mainCharacters[0]?.archetype || 'Protagonist Specialist',
-    project.genre || 'Thriller'
+  if (marketResearch.sourceCitations) allCitations.push(...marketResearch.sourceCitations);
+  if (compsResult.sourceCitations) allCitations.push(...compsResult.sourceCitations);
+
+  const ibmRisk: IBMRiskAnalysis = ibmRiskResult.data;
+  const ibmSource = ibmRisk.analysisSource === 'ibm-watsonx-live' ? 'IBM watsonx.ai (Live)' : 'Risk Heuristics (Fallback)';
+
+  recordStep(
+    4,
+    'Research Agent',
+    'tool_invocation',
+    `Risk Assessment Complete: ${ibmRisk.overallRiskLevel} Risk Profile`,
+    `Financial risk: ${ibmRisk.financialRiskScore}/100 · Audience risk: ${ibmRisk.audienceRiskScore}/100 · Competitive risk: ${ibmRisk.competitiveRiskScore}/100. ${ibmRisk.distributionRecommendation}`,
+    ibmSource,
+    3
   );
 
+  // ----------------------------------------------------
+  // STEP 5: LIVE RESEARCH RESULTS
+  // ----------------------------------------------------
   recordStep(
     5,
     'Research Agent',
@@ -312,7 +373,7 @@ Budget Range: "${project.budgetRange || '$5M - $15M'}"`;
     'Analyst Agent',
     'market_analysis',
     'Evaluating 5-Dimensional Market Viability & Commercial Momentum',
-    'Synthesized Market Momentum (88/100), Audience Fit (85/100), Competitive Position (82/100), Concept Differentiation (91/100), and Genre Alignment (86/100).'
+    `Analysing market data from ${marketResearch.data.findings.length} trade signals combined with IBM Granite risk scores (financial: ${ibmRisk.financialRiskScore}, audience: ${ibmRisk.audienceRiskScore}, competitive: ${ibmRisk.competitiveRiskScore}).`
   );
 
   // ----------------------------------------------------
@@ -338,14 +399,24 @@ Budget Range: "${project.budgetRange || '$5M - $15M'}"`;
   );
 
   // ----------------------------------------------------
-  // STEP 11: FINAL REPORT SYNTHESIS (Director Agent)
+  // STEP 11: FINAL SYNTHESIS — Gemini reads MCP results + all tool evidence
   // ----------------------------------------------------
   recordStep(
     11,
     'Director Agent',
     'report_synthesis',
-    'Assembling Complete Executive Intelligence Dossier',
-    'Synthesized executive summary, narrative strengths, strategic vulnerabilities, release optimization plan, and complete citation index.'
+    'Gemini Synthesizing MCP Evidence + Tool Results Into Dynamic Intelligence Scores',
+    `Passing MCP market evidence (${mcpLiveSignals.length} signals) + IBM risk scores + Parallel market data → Gemini computes final viability scores and executive summary.`
+  );
+
+  // Dynamic scoring: Gemini synthesizes MCP results + all gathered evidence into final scores.
+  const dynamicScores = await computeDynamicScores(
+    ai,
+    project,
+    conceptAnalysis,
+    ibmRisk,
+    marketResearch.data.findings,
+    mcpLiveSignals
   );
 
   // Final CineMatch Studio Report Assembly
@@ -355,23 +426,11 @@ Budget Range: "${project.budgetRange || '$5M - $15M'}"`;
     projectTitle: project.title,
     date: new Date().toISOString().split('T')[0],
     status: 'Completed',
-    marketViabilityScore: 85,
-    confidenceScore: 89,
-    confidenceExplanation: 'Score synthesized from verified box-office return multiples, contemporary buyer appetite indices, and multi-vector thematic comp analysis.',
-    componentScores: {
-      marketMomentum: 88,
-      audienceFit: 85,
-      competitivePosition: 82,
-      conceptDifferentiation: 91,
-      genreAlignment: 86
-    },
-    executiveSummary: {
-      overallAssessment: `"${project.title}" represents a high-conviction cinematic asset. Its tight conceptual perimeter combined with intense moral dilemmas positions it exceptionally well for prestige distribution and competitive multi-territory pre-sales.`,
-      keyOpportunity: `High ROIC potential in the ${project.budgetRange || '$5M - $12M'} tier; strong upside at key acquisition festivals (Cannes, TIFF, Sundance) where elevated genre concepts command bidding wars.`,
-      keyRisk: `Ensure Act II momentum is driven by character-driven visual stakes rather than procedural exposition to maintain maximum four-quadrant tension.`,
-      recommendedPositioning: `Position as an elevated, debate-driving ${project.genre || 'Sci-Fi'} ${project.subgenre || 'Thriller'} blending psychological realism with modern systemic urgency.`,
-      recommendedNextStep: `Complete the shooting draft polish, assemble a director's lookbook, and initiate agency talent package outreach for lead protagonist archetypes.`
-    },
+    marketViabilityScore: dynamicScores.marketViabilityScore,
+    confidenceScore: dynamicScores.confidenceScore,
+    confidenceExplanation: dynamicScores.confidenceExplanation,
+    componentScores: dynamicScores.componentScores,
+    executiveSummary: dynamicScores.executiveSummary,
     conceptAnalysis,
     conceptBreakdown: {
       coreHook: project.logline || `${project.title}: A gripping struggle between individual conscience and overwhelming systemic apparatus.`,
@@ -407,6 +466,143 @@ Budget Range: "${project.budgetRange || '$5M - $15M'}"`;
   };
 
   return report;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Dynamic Scoring — Gemini synthesizes all tool evidence into
+// final viability scores and executive summary text.
+// Falls back to heuristic scores if Gemini is unavailable.
+// ─────────────────────────────────────────────────────────────
+
+interface DynamicScores {
+  marketViabilityScore: number;
+  confidenceScore: number;
+  confidenceExplanation: string;
+  componentScores: {
+    marketMomentum: number;
+    audienceFit: number;
+    competitivePosition: number;
+    conceptDifferentiation: number;
+    genreAlignment: number;
+  };
+  executiveSummary: {
+    overallAssessment: string;
+    keyOpportunity: string;
+    keyRisk: string;
+    recommendedPositioning: string;
+    recommendedNextStep: string;
+  };
+}
+
+async function computeDynamicScores(
+  ai: ReturnType<typeof import('@/services/gemini').getGeminiClient>,
+  project: FilmProject,
+  concept: ConceptAnalysisResult,
+  ibmRisk: IBMRiskAnalysis,
+  marketFindings: string[],
+  mcpSignals: string[] = []
+): Promise<DynamicScores> {
+  // Heuristic fallback — scores derived entirely from actual risk axis values.
+  // No hardcoded constants — each component maps to its governing risk dimension.
+  const baseViability = Math.round(
+    100 -
+    (ibmRisk.financialRiskScore * 0.35 +
+     ibmRisk.audienceRiskScore * 0.35 +
+     ibmRisk.competitiveRiskScore * 0.30)
+  );
+  const clamp = (v: number, lo = 50, hi = 98) => Math.min(hi, Math.max(lo, v));
+  const fallback: DynamicScores = {
+    marketViabilityScore: clamp(baseViability),
+    confidenceScore: clamp(Math.round(baseViability * 1.04)),
+    confidenceExplanation: `Score computed from risk assessment (${ibmRisk.ibmModelUsed}) and ${mcpSignals.length > 0 ? 'live MCP market signals' : 'curated trade data'}. Risk level: ${ibmRisk.overallRiskLevel}.`,
+    componentScores: {
+      marketMomentum: clamp(100 - ibmRisk.financialRiskScore),
+      audienceFit: clamp(100 - ibmRisk.audienceRiskScore),
+      competitivePosition: clamp(100 - ibmRisk.competitiveRiskScore),
+      conceptDifferentiation: clamp(baseViability + 5),
+      genreAlignment: clamp(baseViability)
+    },
+    executiveSummary: {
+      overallAssessment: `"${project.title}" is a ${ibmRisk.overallRiskLevel.toLowerCase()}-risk ${concept.primaryGenre} project. ${concept.uniqueSellingProposition}`,
+      keyOpportunity: `High return potential in the ${project.budgetRange || '$5M - $15M'} tier. ${ibmRisk.distributionRecommendation}`,
+      keyRisk: ibmRisk.financialRiskRationale,
+      recommendedPositioning: `Position as an elevated ${concept.primaryGenre} / ${concept.subgenre} with cross-cultural appeal targeting ${concept.targetAudience}.`,
+      recommendedNextStep: `Secure distribution partner and initiate talent packaging outreach based on the casting intelligence shortlist.`
+    }
+  };
+
+  if (!ai) return fallback;
+
+  // Build MCP context section — truncated to keep prompt cost controlled
+  const mcpContext = mcpSignals.length > 0
+    ? `\nCineMatch MCP Tool Results (${mcpSignals.length} signals):\n` +
+      mcpSignals.map((s, i) => `MCP-${i + 1}: ${s.slice(0, 500)}`).join('\n\n')
+    : '';
+
+  const prompt = `You are a senior Hollywood studio analyst. Using the evidence below, return ONLY a JSON object (no prose, no markdown):
+
+{
+  "marketViabilityScore": <integer 50-97>,
+  "confidenceScore": <integer 55-98>,
+  "confidenceExplanation": "<one sentence citing the MCP market evidence, risk level, and trade data>",
+  "componentScores": {
+    "marketMomentum": <integer 50-97>,
+    "audienceFit": <integer 50-97>,
+    "competitivePosition": <integer 50-97>,
+    "conceptDifferentiation": <integer 55-98>,
+    "genreAlignment": <integer 50-97>
+  },
+  "executiveSummary": {
+    "overallAssessment": "<2-3 sentences grounded in the MCP evidence and risk analysis>",
+    "keyOpportunity": "<1 sentence>",
+    "keyRisk": "<1 sentence>",
+    "recommendedPositioning": "<1 sentence>",
+    "recommendedNextStep": "<1 sentence>"
+  }
+}
+
+EVIDENCE:
+Film: "${project.title}" | Genre: ${concept.primaryGenre} / ${concept.subgenre}
+Budget: ${project.budgetRange || '$5M - $15M'} | Audience: ${concept.targetAudience}
+Themes: ${concept.themes.join(', ')}
+USP: ${concept.uniqueSellingProposition}
+
+Risk Analysis (${ibmRisk.ibmModelUsed}):
+- Financial risk: ${ibmRisk.financialRiskScore}/100 — ${ibmRisk.financialRiskRationale}
+- Audience risk: ${ibmRisk.audienceRiskScore}/100 — ${ibmRisk.audienceRiskRationale}
+- Competitive risk: ${ibmRisk.competitiveRiskScore}/100 — ${ibmRisk.competitiveRiskRationale}
+- Overall: ${ibmRisk.overallRiskLevel} | Strategy: ${ibmRisk.distributionRecommendation}
+
+Parallel AI Market Signals:
+${marketFindings.slice(0, 3).map((f, i) => `${i + 1}. ${f}`).join('\n')}${mcpContext}`;
+
+  const modelsToTry = ['gemini-2.0-flash', 'gemini-1.5-flash'];
+  for (const modelName of modelsToTry) {
+    try {
+      const res = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.4
+        }
+      });
+      if (res.text) {
+        const parsed = JSON.parse(res.text.replace(/```json/g, '').replace(/```/g, '').trim());
+        if (
+          parsed.marketViabilityScore &&
+          parsed.componentScores &&
+          parsed.executiveSummary?.overallAssessment
+        ) {
+          return parsed as DynamicScores;
+        }
+      }
+    } catch {
+      // Model unavailable — try next or fall back to heuristic.
+    }
+  }
+
+  return fallback;
 }
 
 /**

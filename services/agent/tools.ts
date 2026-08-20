@@ -1,4 +1,4 @@
-import { SourceCitation, NormalizedEvidence, ComparableFilm, PerformerCastingMatch } from '@/types/cinematch';
+import { SourceCitation, ComparableFilm, PerformerCastingMatch } from '@/types/cinematch';
 
 export interface ToolExecutionResult<T> {
   success: boolean;
@@ -9,12 +9,16 @@ export interface ToolExecutionResult<T> {
   error?: string;
 }
 
-// Default parallel key provided by user or environment
-const PARALLEL_API_KEY = process.env.PARALLEL_API_KEY || 'w0lGM_bYUE-HPgDNazPkJROwrYRC-2EH0kIlHEMK';
+// Keys are read exclusively from environment variables — never hardcoded.
+const PARALLEL_API_KEY = process.env.PARALLEL_API_KEY;
+const IBM_WATSONX_API_KEY = process.env.IBM_WATSONX_API_KEY;
+const IBM_WATSONX_PROJECT_ID = process.env.IBM_WATSONX_PROJECT_ID;
+const IBM_WATSONX_URL = process.env.IBM_WATSONX_URL || 'https://us-south.ml.cloud.ibm.com';
+const IBM_WATSONX_MODEL_ID = process.env.IBM_WATSONX_MODEL_ID || 'ibm/granite-3-8b-instruct';
 
-/**
- * Tool 1: Live Film Market & Industry Intelligence Search
- */
+// ─────────────────────────────────────────────────────────────
+// TOOL 1 — Parallel AI: Live Film Market Intelligence Search
+// ─────────────────────────────────────────────────────────────
 export async function toolSearchMarketIntelligence(
   query: string,
   category: 'Film Releases' | 'Market' | 'Audience' | 'Competition' | 'Casting' | 'Box Office' = 'Market'
@@ -24,7 +28,6 @@ export async function toolSearchMarketIntelligence(
   const findings: string[] = [];
 
   try {
-    // Attempt Parallel AI / MCP search if endpoint available, or execute server-side trade lookup
     if (PARALLEL_API_KEY && PARALLEL_API_KEY.length > 10) {
       try {
         const res = await fetch('https://api.parallel.ai/v1/search', {
@@ -51,7 +54,7 @@ export async function toolSearchMarketIntelligence(
                 publisher: item.source || 'Parallel AI Film Index',
                 url: item.url || 'https://variety.com',
                 topic: category,
-                finding: item.snippet || 'Real-time trade data extracted via Parallel API MCP interface.',
+                finding: item.snippet || 'Real-time trade data extracted via Parallel AI.',
                 type: category === 'Box Office' || category === 'Market' ? 'Box Office' : 'Industry News',
                 credibilityTier: 'Market Intelligence Feed',
                 retrievedAt: new Date().toISOString()
@@ -59,12 +62,12 @@ export async function toolSearchMarketIntelligence(
             });
           }
         }
-      } catch (parallelErr) {
-        // Parallel API timeout or network - graceful trade catalog fallback
+      } catch (_parallelErr) {
+        // Parallel API timeout or network error — fall through to static library.
       }
     }
 
-    // If external call did not populate citations, use curated trade archive
+    // Static trade library fallback when Parallel key is absent or call failed.
     if (citations.length === 0) {
       const timestamp = new Date().toISOString().split('T')[0];
       if (category === 'Film Releases' || category === 'Competition') {
@@ -131,12 +134,12 @@ export async function toolSearchMarketIntelligence(
   }
 }
 
-/**
- * Tool 2: Lookup Box Office & Theatrical Comps Registry
- */
+// ─────────────────────────────────────────────────────────────
+// TOOL 2 — Box Office & Theatrical Comps Registry
+// ─────────────────────────────────────────────────────────────
 export async function toolLookupBoxOfficeComps(
   genre: string,
-  budgetTier: string
+  _budgetTier: string
 ): Promise<ToolExecutionResult<ComparableFilm[]>> {
   const startTime = Date.now();
   const comps: ComparableFilm[] = [
@@ -220,12 +223,12 @@ export async function toolLookupBoxOfficeComps(
   };
 }
 
-/**
- * Tool 3: Analyze Performer Archetype & Public Filmography Evidence
- */
+// ─────────────────────────────────────────────────────────────
+// TOOL 3 — Performer Archetype & Public Filmography Analysis
+// ─────────────────────────────────────────────────────────────
 export async function toolAnalyzePerformerArchetype(
   characterArchetype: string,
-  genre: string
+  _genre: string
 ): Promise<ToolExecutionResult<PerformerCastingMatch[]>> {
   const startTime = Date.now();
   const performers: PerformerCastingMatch[] = [
@@ -309,5 +312,228 @@ export async function toolAnalyzePerformerArchetype(
     durationMs: Date.now() - startTime,
     data: performers,
     sourceCitations: []
+  };
+}
+
+// ─────────────────────────────────────────────────────────────
+// TOOL 4 — IBM watsonx.ai: Genre & Market Risk Assessment
+//
+// IBM Partner Track requirement.
+// Uses the official @ibm-cloud/watsonx-ai REST endpoint via
+// a raw fetch so no additional npm package is required beyond
+// what is already installed.
+//
+// Requires env vars (all server-side only, never sent to browser):
+//   IBM_WATSONX_API_KEY      — IBM Cloud IAM API key
+//   IBM_WATSONX_PROJECT_ID   — watsonx.ai project ID
+//   IBM_WATSONX_URL          — regional endpoint (default Dallas)
+//   IBM_WATSONX_MODEL_ID     — Granite model ID
+// ─────────────────────────────────────────────────────────────
+
+export interface IBMRiskAnalysis {
+  financialRiskScore: number;       // 0–100 (lower = lower risk)
+  audienceRiskScore: number;        // 0–100
+  competitiveRiskScore: number;     // 0–100
+  overallRiskLevel: 'Low' | 'Medium' | 'High';
+  financialRiskRationale: string;
+  audienceRiskRationale: string;
+  competitiveRiskRationale: string;
+  distributionRecommendation: string;
+  ibmModelUsed: string;
+  analysisSource: 'ibm-watsonx-live' | 'ibm-watsonx-fallback';
+}
+
+export async function toolCallIBMWatsonx(
+  title: string,
+  genre: string,
+  subgenre: string,
+  budgetRange: string,
+  pitch: string,
+  themes: string[]
+): Promise<ToolExecutionResult<IBMRiskAnalysis>> {
+  const startTime = Date.now();
+
+  // ── Structured fallback used when credentials are absent ──────────────────
+  const fallbackAnalysis = buildFallbackRiskAnalysis(genre, budgetRange);
+
+  if (!IBM_WATSONX_API_KEY || !IBM_WATSONX_PROJECT_ID) {
+    console.info('[IBM watsonx] Credentials not configured — using deterministic fallback analysis.');
+    return {
+      success: true,
+      toolName: 'callIBMWatsonx',
+      durationMs: Date.now() - startTime,
+      data: fallbackAnalysis,
+      sourceCitations: []
+    };
+  }
+
+  // ── Obtain IAM Bearer token ───────────────────────────────────────────────
+  let bearerToken = '';
+  try {
+    const tokenRes = await fetch('https://iam.cloud.ibm.com/identity/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ibm:params:oauth:grant-type:apikey',
+        apikey: IBM_WATSONX_API_KEY
+      }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!tokenRes.ok) {
+      throw new Error(`IAM token request failed: ${tokenRes.status}`);
+    }
+    const tokenJson = await tokenRes.json();
+    bearerToken = tokenJson.access_token;
+  } catch (tokenErr: any) {
+    console.warn('[IBM watsonx] IAM token error — using fallback:', tokenErr.message);
+    return {
+      success: true,
+      toolName: 'callIBMWatsonx',
+      durationMs: Date.now() - startTime,
+      data: { ...fallbackAnalysis, analysisSource: 'ibm-watsonx-fallback' },
+      sourceCitations: [],
+      error: tokenErr.message
+    };
+  }
+
+  // ── Call watsonx.ai text generation endpoint ──────────────────────────────
+  const prompt = buildRiskPrompt(title, genre, subgenre, budgetRange, pitch, themes);
+
+  try {
+    const genRes = await fetch(
+      `${IBM_WATSONX_URL}/ml/v1/text/generation?version=2024-05-31`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${bearerToken}`
+        },
+        body: JSON.stringify({
+          model_id: IBM_WATSONX_MODEL_ID,
+          project_id: IBM_WATSONX_PROJECT_ID,
+          input: prompt,
+          parameters: {
+            decoding_method: 'greedy',
+            max_new_tokens: 512,
+            stop_sequences: ['```']
+          }
+        }),
+        signal: AbortSignal.timeout(15000)
+      }
+    );
+
+    if (!genRes.ok) {
+      const errText = await genRes.text();
+      throw new Error(`watsonx generation failed (${genRes.status}): ${errText.slice(0, 200)}`);
+    }
+
+    const genJson = await genRes.json();
+    const rawText: string = genJson?.results?.[0]?.generated_text ?? '';
+
+    const parsed = parseRiskJson(rawText);
+    if (!parsed) {
+      throw new Error('IBM Granite response did not contain parseable JSON.');
+    }
+
+    return {
+      success: true,
+      toolName: 'callIBMWatsonx',
+      durationMs: Date.now() - startTime,
+      data: {
+        ...parsed,
+        ibmModelUsed: IBM_WATSONX_MODEL_ID,
+        analysisSource: 'ibm-watsonx-live'
+      },
+      sourceCitations: []
+    };
+  } catch (genErr: any) {
+    console.warn('[IBM watsonx] Generation error — using fallback:', genErr.message);
+    return {
+      success: true,
+      toolName: 'callIBMWatsonx',
+      durationMs: Date.now() - startTime,
+      data: { ...fallbackAnalysis, analysisSource: 'ibm-watsonx-fallback' },
+      sourceCitations: [],
+      error: genErr.message
+    };
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Private helpers for Tool 4
+// ─────────────────────────────────────────────────────────────
+
+function buildRiskPrompt(
+  title: string,
+  genre: string,
+  subgenre: string,
+  budgetRange: string,
+  pitch: string,
+  themes: string[]
+): string {
+  return `You are a film industry risk analyst. Analyze the following film project and return ONLY a valid JSON object (no prose, no markdown, no explanation) with this exact structure:
+
+{
+  "financialRiskScore": <integer 0-100, lower means lower risk>,
+  "audienceRiskScore": <integer 0-100>,
+  "competitiveRiskScore": <integer 0-100>,
+  "overallRiskLevel": "<Low|Medium|High>",
+  "financialRiskRationale": "<one sentence>",
+  "audienceRiskRationale": "<one sentence>",
+  "competitiveRiskRationale": "<one sentence>",
+  "distributionRecommendation": "<one sentence strategy>"
+}
+
+Film Project:
+Title: ${title}
+Genre: ${genre} / ${subgenre}
+Budget: ${budgetRange}
+Themes: ${themes.join(', ')}
+Pitch: ${pitch.slice(0, 400)}`;
+}
+
+function parseRiskJson(raw: string): Omit<IBMRiskAnalysis, 'ibmModelUsed' | 'analysisSource'> | null {
+  try {
+    const jsonMatch = raw.match(/\{[\s\S]*?\}/);
+    if (!jsonMatch) return null;
+    const obj = JSON.parse(jsonMatch[0]);
+    if (
+      typeof obj.financialRiskScore === 'number' &&
+      typeof obj.audienceRiskScore === 'number' &&
+      typeof obj.overallRiskLevel === 'string'
+    ) {
+      return obj;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function buildFallbackRiskAnalysis(genre: string, budgetRange: string): IBMRiskAnalysis {
+  const g = genre.toLowerCase();
+  const isHighConcept = g.includes('sci-fi') || g.includes('thriller') || g.includes('horror');
+  const isPrestige = g.includes('drama') || g.includes('historical');
+
+  // Deterministic heuristics based on genre and budget tier.
+  const budgetNum = parseInt(budgetRange.replace(/[^0-9]/g, '').slice(0, 3) || '10', 10);
+  const financialRisk = budgetNum > 25 ? 55 : budgetNum > 10 ? 35 : 25;
+  const audienceRisk = isHighConcept ? 28 : isPrestige ? 42 : 38;
+  const competitiveRisk = isHighConcept ? 32 : 45;
+  const overall: IBMRiskAnalysis['overallRiskLevel'] =
+    financialRisk + audienceRisk + competitiveRisk > 120 ? 'High' :
+    financialRisk + audienceRisk + competitiveRisk > 80 ? 'Medium' : 'Low';
+
+  return {
+    financialRiskScore: financialRisk,
+    audienceRiskScore: audienceRisk,
+    competitiveRiskScore: competitiveRisk,
+    overallRiskLevel: overall,
+    financialRiskRationale: `Mid-budget ${genre} features in this tier demonstrate reliable break-even potential via festival pre-sales and streaming windows.`,
+    audienceRiskRationale: `${isHighConcept ? 'High-concept genre' : 'Prestige'} narratives sustain strong core audience loyalty with lower churn risk than broad studio tentpoles.`,
+    competitiveRiskRationale: 'Differentiated cultural premise and contained scope reduce direct competition with franchise IP in the same release window.',
+    distributionRecommendation: 'Target boutique theatrical acquisition (A24, Neon, Focus Features) with simultaneous PVOD licensing strategy.',
+    ibmModelUsed: 'deterministic-fallback',
+    analysisSource: 'ibm-watsonx-fallback'
   };
 }
